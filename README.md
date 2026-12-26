@@ -57,6 +57,8 @@ The issue synchronization workflows keep public reports linked to private develo
 
 Private comments, internal notes, labels, assignees, and title or body edits do not go to the public repository. Developers can add information below the `Internal notes` heading in a mirrored issue. A later public edit preserves that information.
 
+Keep the hidden `<!-- issue-sync-internal-notes -->` divider above that heading. If it is missing, the sync job fails and does not change the private issue. Put the divider back above the notes, then rerun the job.
+
 ### Repository map
 
 | Public issue tracker | Private destination | Routing label |

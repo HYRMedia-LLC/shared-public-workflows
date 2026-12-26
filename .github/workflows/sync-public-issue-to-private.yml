@@ -93,9 +93,13 @@ jobs:
                 --jq '.body // ""'
             )"
 
-            if [[ "$existing_body" == *"$notes_marker"* ]]; then
-              internal_notes="${existing_body#*"$notes_marker"}"
+            if [[ "$existing_body" != *"$notes_marker"* ]]; then
+              echo "The internal notes divider is missing from $TARGET_REPOSITORY#$destination_number." >&2
+              echo "Add this line above the internal notes, then rerun the job: $notes_marker" >&2
+              exit 1
             fi
+
+            internal_notes="${existing_body#*"$notes_marker"}"
           fi
 
           destination_body="$(
