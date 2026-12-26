@@ -53,7 +53,7 @@ The workflow requests only `contents: read` and `issues: write`. Discord receive
 The issue synchronization workflows keep public reports linked to private development repositories without publishing internal work:
 
 1. `sync-public-issue-to-private.yml` creates a private mirror and syncs the public title, body, edits, close, and reopen state.
-2. `sync-private-issue-state-to-public.yml` sends only close and reopen state back to the public issue.
+2. `sync-private-issue-state-to-public.yml` sends only close and reopen state back to the public issue. It uses no runner when the private issue has no sync marker.
 
 Private comments, internal notes, labels, assignees, and title or body edits do not go to the public repository. Developers can add information below the `Internal notes` heading in a mirrored issue. A later public edit preserves that information.
 

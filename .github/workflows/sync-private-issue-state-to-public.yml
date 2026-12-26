@@ -23,7 +23,11 @@ concurrency:
 jobs:
   sync-private-issue-state:
     name: Update public issue state
-    if: ${{ github.event_name == 'issues' && github.event.issue.number != null }}
+    # Most private issues have no public source. Skip them before a runner starts.
+    if: >-
+      github.event_name == 'issues' &&
+      github.event.issue.number != null &&
+      contains(github.event.issue.body, '<!-- issue-sync-source:')
     runs-on: [self-hosted, linux, home-server]
     timeout-minutes: 5
     steps:
