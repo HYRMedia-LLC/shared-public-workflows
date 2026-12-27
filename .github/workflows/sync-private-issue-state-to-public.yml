@@ -112,11 +112,23 @@ jobs:
               '
           }
 
+          # A "duplicate" names an issue that the reporter cannot see, so it becomes "not planned".
+          close_reason="$(
+            jq -r '
+              if .state_reason == "not_planned" or .state_reason == "duplicate" then "not_planned"
+              else "completed" end
+            ' <<< "$private_issue"
+          )"
+
           set_public_state() {
+            local fields=(--raw-field state="$1")
+            if [[ "$1" == "closed" ]]; then
+              fields+=(--raw-field state_reason="$close_reason")
+            fi
             gh api \
               --method PATCH \
               "repos/$source_repository/issues/$source_number" \
-              --raw-field state="$1" \
+              "${fields[@]}" \
               >/dev/null
           }
 

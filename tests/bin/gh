@@ -97,7 +97,7 @@ def public(repo, issue):
 
 
 if sub == "assignees":
-    known = [a for a in fields["assignees"] if a in state["assignable"]]
+    known = [a.lower() for a in fields["assignees"] if a.lower() in state["assignable"]]
     issues[number]["assignees"] = [{"login": a} for a in known]
     out = public(repo, issues[number])
 elif sub == "events":

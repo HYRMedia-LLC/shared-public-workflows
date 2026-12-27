@@ -23,6 +23,8 @@ def steps(name):
             index += 1
             while index < len(lines) and not lines[index].startswith("      - "):
                 line = lines[index]
+                if line.startswith("        id: "):
+                    step["id"] = line[12:]
                 if line.startswith("        if: "):
                     step["if"] = line[12:]
                 env = re.match(r"          ([A-Z_]+): (.*)$", line)
@@ -130,6 +132,7 @@ class GitHub(unittest.TestCase):
                          "GITHUB_STEP_SUMMARY": os.path.join(self.dir.name, "summary"), **env})
                 output += done.stdout + done.stderr
                 code = code or done.returncode
+                values[f"steps.{step.get('id')}.outcome"] = "failure" if done.returncode else "success"
             except OSError as error:
                 code, output = code or 1, output + str(error)
         return code, output
@@ -305,6 +308,22 @@ class Sync(GitHub):
         self.assertEqual([code for code, _ in self.drain()][0], 0)
         self.assertEqual(len(self.issue(IOS)["body"]), 65536)
 
+    def test_close_reason_goes_both_ways(self):
+        for reason, expected in (("completed", "completed"), ("not_planned", "not_planned"), ("duplicate", "not_planned")):
+            for source, target in ((IOS, PUBLIC), (PUBLIC, IOS)):
+                with self.subTest(reason=reason, source=source):
+                    self.setUp()
+                    self.mirrored("iOS")
+                    self.change(source, action="closed", state_reason=reason)
+                    self.drain()
+                    self.assertEqual(self.issue(target)["state_reason"], expected)
+
+    def test_a_label_event_writes_nothing(self):
+        self.mirrored("iOS")
+        self.change(PUBLIC, action="labeled", labels=["iOS", "bug"])
+        self.drain()
+        self.assertEqual([w for w in self.load()["writes"] if w.startswith("PATCH")], [])
+
     def test_longest_ascii_body_is_mirrored(self):
         self.change(PUBLIC, action="opened", labels=["iOS"], body="x" * 65536)
         self.drain()
@@ -355,6 +374,14 @@ class NewIssue(GitHub):
         event = self.change(PUBLIC, action="opened")
         code, output = self.run_workflow("issue-opened.yml", event, {"assignees": " octocat ,"})
         self.assertEqual((code, len(self.load()["discord"])), (0, 1), output)
+        self.assertNotIn("Assignment failed", json.dumps(self.load()["discord"]))
+
+    def test_a_dropped_assignee_fails_the_job_and_the_message_says_so(self):
+        event = self.change(PUBLIC, action="opened")
+        code, output = self.run_workflow("issue-opened.yml", event, {"assignees": "OctoCat,renamed-user"})
+        self.assertNotEqual(code, 0)
+        self.assertIn("did not assign: renamed-user.", output)
+        self.assertIn("Assignment failed", json.dumps(self.load()["discord"]))
 
 
 if __name__ == "__main__":

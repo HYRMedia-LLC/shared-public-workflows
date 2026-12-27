@@ -42,7 +42,7 @@ The reusable workflow accepts these inputs:
 | `discord_avatar_url` | Empty | Webhook avatar URL |
 | `discord_mention` | Empty | Optional Discord user or role mention |
 
-The `discord_webhook_url` secret is optional. If it is empty, the workflow skips the Discord notification. If `assignees` is empty, the workflow skips assignment.
+The `discord_webhook_url` secret is optional. If it is empty, the workflow skips the Discord notification and shows a warning. If `assignees` is empty, the workflow skips assignment. If GitHub does not assign each user, the job fails and the Discord message says so.
 
 ### Tests
 
@@ -61,11 +61,11 @@ The issue synchronization workflows keep public reports linked to private develo
 
 Each job reads the current source issue before it writes. A rerun of an old event writes the latest data, not the data from that event.
 
-If the two sides have different states, the later close or reopen wins. A public issue with two private mirrors closes when both mirrors are closed. If a private issue is a copy of a mirror, the public data goes only to the oldest one, and the public issue stays open while the copy is open.
+If the two sides have different states, the later close or reopen wins. A close keeps its reason, and "duplicate" becomes "not planned". A public issue with two private mirrors closes when both mirrors are closed. If a private issue is a copy of a mirror, the public data goes only to the oldest one, and the public issue stays open while the copy is open.
 
 GitHub accepts 65,536 characters in an issue. If the public text and the internal notes do not fit together, the sync cuts the public text and keeps the notes.
 
-Private comments, internal notes, labels, assignees, and title or body edits do not go to the public repository. Developers can add information below the `Internal notes` heading in a mirrored issue. A later public edit preserves that information.
+Private comments, internal notes, labels, assignees, and title or body edits do not go to the public repository. Developers can add information below the `Internal notes` heading in a mirrored issue. A later public edit preserves that information. The title and the text above the divider belong to the public issue: the next public event replaces a change that you make there.
 
 Keep the hidden `<!-- issue-sync-internal-notes -->` divider above that heading. If it is missing, the sync job fails and does not change the private issue. Put the divider back above the notes, then rerun the job.
 

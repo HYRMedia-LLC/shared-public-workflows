@@ -141,6 +141,8 @@ jobs:
               | (if ($text | length) <= $room then $text
                  else ($text[0:([$room - ($cut | length), 0] | max)] + $cut)[0:([$room, 0] | max)] end) as $text
               | {title: $source.title, body: ($top + $text + $bottom)}
+              # Send only what changed, so that a label event cannot overwrite new notes.
+              | with_entries(select(.value != $mirror[.key]))
             ' > "$update_file"
 
           if [[ -z "$destination_number" ]]; then
@@ -153,21 +155,33 @@ jobs:
             )"
             echo "Created $TARGET_REPOSITORY#$destination_number."
           else
-            gh api \
-              --method PATCH \
-              "repos/$TARGET_REPOSITORY/issues/$destination_number" \
-              --input "$update_file" \
-              >/dev/null
+            if jq -e 'length > 0' "$update_file" >/dev/null; then
+              gh api \
+                --method PATCH \
+                "repos/$TARGET_REPOSITORY/issues/$destination_number" \
+                --input "$update_file" \
+                >/dev/null
+            fi
 
             # The later close or reopen wins. A mirror that a developer closed stays closed.
             source_change="$(GH_TOKEN="$SOURCE_TOKEN" last_state_change "$SOURCE_REPOSITORY" "$SOURCE_ISSUE_NUMBER")"
             mirror_change="$(last_state_change "$TARGET_REPOSITORY" "$destination_number")"
             if [[ "${source_change% *}" != "${mirror_change% *}" && ! "${source_change#* }" < "${mirror_change#* }" ]]; then
+              close_reason="$(
+                jq -r '
+                  if .state_reason == "not_planned" or .state_reason == "duplicate" then "not_planned"
+                  else "completed" end
+                ' "$source_file"
+              )"
               while true; do
+                state_fields=(--raw-field state="${source_change% *}")
+                if [[ "${source_change% *}" == "closed" ]]; then
+                  state_fields+=(--raw-field state_reason="$close_reason")
+                fi
                 gh api \
                   --method PATCH \
                   "repos/$TARGET_REPOSITORY/issues/$destination_number" \
-                  --raw-field state="${source_change% *}" \
+                  "${state_fields[@]}" \
                   >/dev/null
 
                 # A public change during this write looks older than the write, so no later job would copy it.

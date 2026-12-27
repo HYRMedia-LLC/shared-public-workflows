@@ -48,6 +48,7 @@ jobs:
           fi
 
       - name: Assign issue
+        id: assign
         env:
           ASSIGNEES: ${{ inputs.assignees }}
           GH_TOKEN: ${{ github.token }}
@@ -70,10 +71,26 @@ jobs:
             exit 0
           fi
 
-          gh api \
-            --method POST \
-            "repos/$GH_REPO/issues/$ISSUE_NUMBER/assignees" \
-            --input - <<< "$payload"
+          issue="$(
+            gh api \
+              --method POST \
+              "repos/$GH_REPO/issues/$ISSUE_NUMBER/assignees" \
+              --input - <<< "$payload"
+          )"
+
+          # GitHub ignores a user without access and still reports success.
+          missing="$(
+            jq -r --argjson wanted "$payload" '
+              [.assignees[].login | ascii_downcase] as $assigned
+              | $wanted.assignees
+              | map(select((ascii_downcase) as $login | $assigned | index($login) | not))
+              | join(", ")
+            ' <<< "$issue"
+          )"
+          if [[ -n "$missing" ]]; then
+            echo "::error::GitHub did not assign: $missing. Check the name and the access to this repository."
+            exit 1
+          fi
 
       - name: Notify Discord
         if: ${{ always() && github.event.issue.number != null }}
@@ -82,6 +99,7 @@ jobs:
           DISCORD_USERNAME: ${{ inputs.discord_username }}
           DISCORD_AVATAR_URL: ${{ inputs.discord_avatar_url }}
           DISCORD_MENTION: ${{ inputs.discord_mention }}
+          ASSIGN_OUTCOME: ${{ steps.assign.outcome }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
           ISSUE_TITLE: ${{ github.event.issue.title }}
           ISSUE_URL: ${{ github.event.issue.html_url }}
@@ -90,7 +108,7 @@ jobs:
           REPOSITORY_URL: ${{ github.server_url }}/${{ github.repository }}
         run: |
           if [[ -z "$DISCORD_WEBHOOK_URL" ]]; then
-            echo "No Discord webhook is configured."
+            echo "::warning::No Discord webhook is configured, so nobody gets a message about this issue."
             exit 0
           fi
 
@@ -107,6 +125,7 @@ jobs:
               --arg issue_url "$ISSUE_URL" \
               --arg issue_number "$ISSUE_NUMBER" \
               --arg issue_author "$ISSUE_AUTHOR" \
+              --arg assign_outcome "$ASSIGN_OUTCOME" \
               --arg repository "$REPOSITORY" \
               --arg repository_url "$REPOSITORY_URL" \
               '{
@@ -130,7 +149,10 @@ jobs:
                     {name: "Repository", value: ("[" + $repository + "](" + $repository_url + ")"), inline: true},
                     {name: "Opened by", value: ("[@" + $issue_author + "](https://github.com/" + $issue_author + ")"), inline: true},
                     {name: "Issue", value: ("[#" + $issue_number + "](" + $issue_url + ")"), inline: true}
-                  ],
+                  ]
+                  + (if $assign_outcome == "failure"
+                     then [{name: "Assignment failed", value: "Assign this issue by hand.", inline: false}]
+                     else [] end),
                   timestamp: (now | todateiso8601)
                 }]
               }
