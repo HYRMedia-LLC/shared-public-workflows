@@ -16,3 +16,4 @@ jobs:
       target_repository: HYRMedia-LLC/PRIVATE_REPOSITORY
     secrets:
       issue_sync_token: ${{ secrets.ISSUE_SYNC_TOKEN }}
+      discord_webhook_url: ${{ secrets.DISCORD_ISSUES_WEBHOOK }}

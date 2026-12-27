@@ -84,7 +84,6 @@ jobs:
           DISCORD_MENTION: ${{ inputs.discord_mention }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
           ISSUE_TITLE: ${{ github.event.issue.title }}
-          ISSUE_BODY: ${{ github.event.issue.body }}
           ISSUE_URL: ${{ github.event.issue.html_url }}
           ISSUE_AUTHOR: ${{ github.event.issue.user.login }}
           REPOSITORY: ${{ github.repository }}
@@ -95,13 +94,16 @@ jobs:
             exit 0
           fi
 
+          # One variable can hold only 128 KiB, so read the text from the event file and cut it first.
+          issue_body="$(jq -r '.issue.body // "" | .[0:1001]' "$GITHUB_EVENT_PATH")"
+
           payload="$(
             jq -n \
               --arg username "$DISCORD_USERNAME" \
               --arg avatar_url "$DISCORD_AVATAR_URL" \
               --arg content "$DISCORD_MENTION" \
               --arg issue_title "$ISSUE_TITLE" \
-              --arg issue_body "$ISSUE_BODY" \
+              --arg issue_body "$issue_body" \
               --arg issue_url "$ISSUE_URL" \
               --arg issue_number "$ISSUE_NUMBER" \
               --arg issue_author "$ISSUE_AUTHOR" \

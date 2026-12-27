@@ -1,0 +1,11 @@
+#!/usr/bin/env python3
+"""Fake `curl` that records each Discord message in $FAKE_STATE."""
+import json, os, sys
+
+state = json.load(open(os.environ["FAKE_STATE"]))
+args = sys.argv[1:]
+data = args[args.index("--data") + 1] if "--data" in args else args[args.index("--data-binary") + 1]
+if data == "@-":
+    data = sys.stdin.read()
+state["discord"].append(json.loads(data))
+json.dump(state, open(os.environ["FAKE_STATE"], "w"))

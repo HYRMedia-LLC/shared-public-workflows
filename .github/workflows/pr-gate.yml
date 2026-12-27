@@ -29,3 +29,6 @@ jobs:
           # actionlint skips shell checks without an error when shellcheck is absent.
           shellcheck --version
           "$RUNNER_TEMP/actionlint" -color
+
+      - name: Test the workflow steps against a fake GitHub
+        run: python3 tests/workflows_test.py

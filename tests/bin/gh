@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Fake `gh api` for the workflow tests. It keeps GitHub's state in $FAKE_STATE."""
+import json, os, re, subprocess, sys
+
+LIMIT = 65536  # GitHub's limit for an issue body, in characters.
+
+
+def fail(message):
+    print(f"gh: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+path, method, fields, jq, raw_input = None, None, {}, None, None
+args = sys.argv[2:]
+if sys.argv[1:2] != ["api"]:
+    fail("only `gh api` is supported")
+while args:
+    arg = args.pop(0)
+    if arg in ("--paginate", "--slurp", "--silent"):
+        continue
+    if arg in ("--method", "-X"):
+        method = args.pop(0)
+    elif arg in ("-f", "--raw-field", "-F", "--field"):
+        key, value = args.pop(0).split("=", 1)
+        fields[key] = value
+    elif arg in ("--jq", "-q"):
+        jq = args.pop(0)
+    elif arg == "--input":
+        source = args.pop(0)
+        raw_input = sys.stdin.read() if source == "-" else open(source).read()
+    elif path is None:
+        path = arg
+    else:
+        fail(f"unexpected argument {arg}")
+if raw_input is not None:
+    fields = json.loads(raw_input)
+method = method or ("POST" if fields else "GET")
+
+state_path = os.environ["FAKE_STATE"]
+state = json.load(open(state_path))
+
+
+def tick():
+    state["clock"] += 1
+    return "2026-01-01T%02d:%02d:%02dZ" % (
+        state["clock"] // 3600, state["clock"] // 60 % 60, state["clock"] % 60)
+
+
+def set_state(repo, number, value, reason=None, emit=True):
+    issue = state["repos"][repo][number]
+    if issue["state"] == value:
+        return
+    now = tick()
+    issue["state"] = value
+    issue["state_reason"] = (reason or "completed") if value == "closed" else "reopened"
+    issue["closed_at"] = now if value == "closed" else None
+    action = "closed" if value == "closed" else "reopened"
+    issue["events"].append({"event": action, "created_at": now})
+    if emit:
+        state["queue"].append({"repo": repo, "action": action, "issue": json.loads(json.dumps(issue))})
+
+
+# A hook changes the state just before a matching call, to force one interleaving.
+call = f"{method} {path}"
+state["calls"].append(call)
+for hook in state["hooks"]:
+    if not hook.get("done") and re.search(hook["before"], call):
+        hook["done"] = True
+        for change in hook["do"]:
+            issue = state["repos"][change["repo"]][change["number"]]
+            if "state" in change:
+                set_state(change["repo"], change["number"], change["state"])
+            if "append" in change:
+                issue["body"] += change["append"]
+
+match = re.fullmatch(r"repos/([^/]+/[^/]+)/issues(?:/(\d+))?(?:/(events|timeline|assignees))?(?:\?.*)?", path)
+if not match:
+    fail(f"HTTP 404 {path}")
+repo, number, sub = match.groups()
+token = os.environ.get("GH_TOKEN", "")
+if token != "sync-token" and token != f"job-token:{repo}":
+    fail(f"HTTP 404: this token cannot use {repo}")
+if repo not in state["repos"]:
+    fail("HTTP 404")
+issues = state["repos"][repo]
+if number and number not in issues:
+    fail("HTTP 404")
+if len(fields.get("body") or "") > LIMIT:
+    fail("HTTP 422: body is too long (maximum is 65536 characters)")
+
+
+def public(repo, issue):
+    result = {k: v for k, v in issue.items() if k != "events"}
+    result["html_url"] = f"https://github.com/{repo}/issues/{issue['number']}"
+    result["repository"] = {"full_name": repo, "private": repo in state["private"], "owner": {"login": repo.split("/")[0]}}
+    return result
+
+
+if sub == "assignees":
+    known = [a for a in fields["assignees"] if a in state["assignable"]]
+    issues[number]["assignees"] = [{"login": a} for a in known]
+    out = public(repo, issues[number])
+elif sub == "events":
+    out = issues[number]["events"]
+elif sub == "timeline":
+    link = f"https://github.com/{repo}/issues/{number})"
+    out = issues[number]["events"] + [
+        {"event": "cross-referenced", "created_at": issue["created_at"],
+         "source": {"type": "issue", "issue": public(other, issue)}}
+        for other, all_issues in state["repos"].items()
+        for issue in all_issues.values() if link in (issue["body"] or "")]
+elif method == "GET" and number:
+    out = public(repo, issues[number])
+elif method == "GET":
+    out = [public(repo, i) for i in sorted(issues.values(), key=lambda i: -i["number"])]
+elif method == "POST":
+    if repo not in state["writable"]:
+        fail("HTTP 403")
+    new = str(max([int(n) for n in issues] or [0]) + 1)
+    issues[new] = {"number": int(new), "title": fields["title"], "body": fields["body"], "state": "open",
+                   "state_reason": None, "closed_at": None, "created_at": tick(), "labels": [], "events": []}
+    state["writes"].append(call)
+    out = public(repo, issues[new])
+elif method == "PATCH":
+    for key in ("title", "body"):
+        if key in fields:
+            issues[number][key] = fields[key]
+    if "state" in fields:
+        set_state(repo, number, fields["state"], fields.get("state_reason"))
+    state["writes"].append(call + " " + ",".join(sorted(fields)))
+    out = public(repo, issues[number])
+
+json.dump(state, open(state_path, "w"))
+text = json.dumps(out)
+if jq:
+    text = subprocess.run(["jq", "-r", jq], input=text, capture_output=True, text=True, check=True).stdout
+sys.stdout.write(text if text.endswith("\n") else text + "\n")
