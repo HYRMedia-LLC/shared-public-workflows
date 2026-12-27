@@ -264,6 +264,15 @@ class Sync(GitHub):
         self.drain()
         self.assertStates(public="open", ios="open")
 
+    def test_other_mirror_reopen_during_the_close_of_the_public_issue_wins(self):
+        self.mirrored("iOS", "Android")
+        self.change(ANDROID, action="closed")
+        self.drain()
+        self.hook(r"PATCH .*/whats-the-hundo-issues/issues/1", {"repo": ANDROID, "number": "1", "state": "open"})
+        self.change(IOS, action="closed")
+        self.drain()
+        self.assertStates(public="open", android="open")
+
     def test_only_private_issues_of_the_owner_keep_the_public_issue_open(self):
         self.mirrored("iOS")
         body = self.issue(IOS)["body"]

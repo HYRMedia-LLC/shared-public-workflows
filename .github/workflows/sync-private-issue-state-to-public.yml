@@ -112,6 +112,14 @@ jobs:
               '
           }
 
+          set_public_state() {
+            gh api \
+              --method PATCH \
+              "repos/$source_repository/issues/$source_number" \
+              --raw-field state="$1" \
+              >/dev/null
+          }
+
           private_change="$(GH_TOKEN="$PRIVATE_TOKEN" last_state_change "$PRIVATE_REPOSITORY" "$PRIVATE_ISSUE_NUMBER")"
           public_change="$(last_state_change "$source_repository" "$source_number")"
           if [[ "${private_change% *}" == "${public_change% *}" ]]; then
@@ -135,11 +143,17 @@ jobs:
               fi
             fi
 
-            gh api \
-              --method PATCH \
-              "repos/$source_repository/issues/$source_number" \
-              --raw-field state="$private_state" \
-              >/dev/null
+            set_public_state "$private_state"
+
+            # A mirror that opened during the close keeps the public issue open.
+            if [[ "$private_state" == "closed" ]]; then
+              open_mirror="$(find_open_mirror)"
+              if [[ -n "$open_mirror" ]]; then
+                set_public_state open
+                echo "The public issue is open again, because $open_mirror opened during the close."
+                exit 0
+              fi
+            fi
 
             # A private change during this write looks older than the write, so no later job would copy it.
             latest_change="$(GH_TOKEN="$PRIVATE_TOKEN" last_state_change "$PRIVATE_REPOSITORY" "$PRIVATE_ISSUE_NUMBER")"
