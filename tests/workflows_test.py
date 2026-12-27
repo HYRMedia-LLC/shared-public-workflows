@@ -356,9 +356,17 @@ class Sync(GitHub):
         self.assertStates(public="open", ios="open")
         self.assertEqual(list(self.load()["repos"][IOS]), ["1"])
         self.assertIn("MY NOTES", self.issue(IOS)["body"])
+        self.assertIn("PATCH repos/HYRMedia-LLC/whats-the-hundo/issues/1 body,state", self.load()["writes"])
         self.change(IOS, action="closed")
         self.drain()
         self.assertStates(public="closed", ios="closed")
+
+    def test_a_full_mirror_can_lose_its_label(self):
+        self.change(PUBLIC, action="opened", labels=["iOS"], body="x" * 65536)
+        self.drain()
+        self.assertEqual(len(self.issue(IOS)["body"]), 65536)
+        self.relabel()
+        self.assertStates(public="open", ios="closed")
 
     def test_a_label_change_keeps_finished_work_closed(self):
         self.mirrored("iOS", "Android")

@@ -71,8 +71,8 @@ jobs:
           source_state="$(jq -r '.state' "$source_file")"
 
           marker="<!-- issue-sync-source: $SOURCE_REPOSITORY#$SOURCE_ISSUE_NUMBER -->"
-          # A mirror without its routing label starts with this line. Neither sync direction uses it.
-          unrouted_marker="<!-- issue-sync-unrouted: $SOURCE_REPOSITORY#$SOURCE_ISSUE_NUMBER -->"
+          # A mirror without its routing label starts with this line. It is as long as the source marker.
+          paused_marker="<!-- issue-sync-paused: $SOURCE_REPOSITORY#$SOURCE_ISSUE_NUMBER -->"
           notes_marker='<!-- issue-sync-internal-notes -->'
 
           # The oldest match is the mirror. A newer one is a copy that a person made.
@@ -83,12 +83,12 @@ jobs:
               "repos/$TARGET_REPOSITORY/issues" \
               -f state=all \
               -f per_page=100 \
-            | jq -rs --arg marker "$marker" --arg unrouted "$unrouted_marker" '
+            | jq -rs --arg marker "$marker" --arg paused "$paused_marker" '
                 add
                 | map(
                     select(
                       (.pull_request | not)
-                      and ((.body // "") | startswith($marker) or startswith($unrouted))
+                      and ((.body // "") | startswith($marker) or startswith($paused))
                     ).number
                   )
                 | min // empty
@@ -109,8 +109,8 @@ jobs:
             # Close a mirror that lost its label. The new first line keeps this close from the public issue.
             if jq -e --arg marker "$marker" '.state == "open" and (.body // "" | startswith($marker))' \
               "$mirror_file" >/dev/null; then
-              jq --arg marker "$marker" --arg unrouted "$unrouted_marker" \
-                '{state: "closed", state_reason: "not_planned", body: ($unrouted + .body[($marker | length):])}' \
+              jq --arg marker "$marker" --arg paused "$paused_marker" \
+                '{state: "closed", state_reason: "not_planned", body: ($paused + .body[($marker | length):])}' \
                 "$mirror_file" > "$update_file"
               gh api \
                 --method PATCH \
@@ -141,6 +141,7 @@ jobs:
             --slurpfile source "$source_file" \
             --slurpfile mirror "$mirror_file" \
             --arg marker "$marker" \
+            --arg paused "$paused_marker" \
             --arg reference "$SOURCE_REPOSITORY#$SOURCE_ISSUE_NUMBER" \
             --arg divider "$notes_marker" '
               $source[0] as $source
@@ -158,6 +159,8 @@ jobs:
               | {title: $source.title, body: ($top + $text + $bottom)}
               # Send only what changed, so that a label event cannot overwrite new notes.
               | with_entries(select(.value != $mirror[.key]))
+              # The label is back. One request changes the marker and opens the mirror.
+              | if ($mirror.body // "" | startswith($paused)) and $source.state == "open" then .state = "open" else . end
             ' > "$update_file"
 
           if [[ -z "$destination_number" ]]; then
@@ -178,14 +181,10 @@ jobs:
                 >/dev/null
             fi
 
-            # The label is back, so open the mirror that this workflow closed.
-            was_unrouted="$(jq --arg unrouted "$unrouted_marker" '.body | startswith($unrouted)' "$mirror_file")"
-
             # The later close or reopen wins. A mirror that a developer closed stays closed.
             source_change="$(GH_TOKEN="$SOURCE_TOKEN" last_state_change "$SOURCE_REPOSITORY" "$SOURCE_ISSUE_NUMBER")"
             mirror_change="$(last_state_change "$TARGET_REPOSITORY" "$destination_number")"
-            if [[ "${source_change% *}" != "${mirror_change% *}" ]] &&
-              [[ "$was_unrouted" == "true" || ! "${source_change#* }" < "${mirror_change#* }" ]]; then
+            if [[ "${source_change% *}" != "${mirror_change% *}" && ! "${source_change#* }" < "${mirror_change#* }" ]]; then
               close_reason="$(
                 jq -r '
                   if .state_reason == "not_planned" or .state_reason == "duplicate" then "not_planned"
