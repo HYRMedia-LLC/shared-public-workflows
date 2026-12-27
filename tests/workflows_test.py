@@ -324,6 +324,51 @@ class Sync(GitHub):
         self.drain()
         self.assertEqual([w for w in self.load()["writes"] if w.startswith("PATCH")], [])
 
+    def relabel(self, *labels):
+        self.change(PUBLIC, action="labeled", labels=list(labels))
+        self.drain()
+
+    def test_a_corrected_label_moves_the_issue(self):
+        self.mirrored("iOS")
+        self.relabel()
+        self.assertStates(public="open", ios="closed")
+        self.assertEqual(self.issue(IOS)["state_reason"], "not_planned")
+        self.relabel("Android")
+        self.assertStates(public="open", ios="closed", android="open")
+        self.change(PUBLIC, body="new text")
+        self.drain()
+        self.assertNotIn("new text", self.issue(IOS)["body"])
+        self.change(ANDROID, action="closed")
+        self.drain()
+        self.assertStates(public="closed", ios="closed", android="closed")
+
+    def test_the_new_label_can_come_before_the_old_one_goes(self):
+        self.mirrored("iOS")
+        self.relabel("iOS", "Android")
+        self.relabel("Android")
+        self.assertStates(public="open", ios="closed", android="open")
+
+    def test_a_label_that_comes_back_opens_the_same_mirror_with_its_notes(self):
+        self.mirrored("iOS")
+        self.change(IOS, emit=False, body=self.issue(IOS)["body"] + "MY NOTES")
+        self.relabel()
+        self.relabel("iOS")
+        self.assertStates(public="open", ios="open")
+        self.assertEqual(list(self.load()["repos"][IOS]), ["1"])
+        self.assertIn("MY NOTES", self.issue(IOS)["body"])
+        self.change(IOS, action="closed")
+        self.drain()
+        self.assertStates(public="closed", ios="closed")
+
+    def test_a_label_change_keeps_finished_work_closed(self):
+        self.mirrored("iOS", "Android")
+        self.change(IOS, action="closed")
+        self.drain()
+        self.relabel("Android")
+        self.relabel("iOS", "Android")
+        self.assertStates(public="open", ios="closed", android="open")
+        self.assertEqual(self.issue(IOS)["state_reason"], "completed")
+
     def test_longest_ascii_body_is_mirrored(self):
         self.change(PUBLIC, action="opened", labels=["iOS"], body="x" * 65536)
         self.drain()
