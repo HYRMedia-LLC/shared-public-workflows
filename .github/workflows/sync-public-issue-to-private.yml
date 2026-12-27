@@ -71,6 +71,8 @@ jobs:
           source_state="$(jq -r '.state' "$source_file")"
 
           marker="<!-- issue-sync-source: $SOURCE_REPOSITORY#$SOURCE_ISSUE_NUMBER -->"
+          # A mirror without its routing label starts with this line. It is as long as the source marker.
+          paused_marker="<!-- issue-sync-paused: $SOURCE_REPOSITORY#$SOURCE_ISSUE_NUMBER -->"
           notes_marker='<!-- issue-sync-internal-notes -->'
 
           # The oldest match is the mirror. A newer one is a copy that a person made.
@@ -81,24 +83,44 @@ jobs:
               "repos/$TARGET_REPOSITORY/issues" \
               -f state=all \
               -f per_page=100 \
-            | jq -rs --arg marker "$marker" '
+            | jq -rs --arg marker "$marker" --arg paused "$paused_marker" '
                 add
                 | map(
                     select(
                       (.pull_request | not)
-                      and ((.body // "") | startswith($marker))
+                      and ((.body // "") | startswith($marker) or startswith($paused))
                     ).number
                   )
                 | min // empty
               '
           )"
 
-          if [[ -z "$destination_number" && -n "$ROUTE_LABEL" ]]; then
-            if ! jq -e --arg route "$ROUTE_LABEL" 'any(.labels[]; .name == $route)' \
-              "$source_file" >/dev/null; then
-              echo "Waiting for the '$ROUTE_LABEL' routing label."
-              exit 0
+          if [[ -n "$destination_number" ]]; then
+            gh api \
+              --method GET \
+              "repos/$TARGET_REPOSITORY/issues/$destination_number" \
+              > "$mirror_file"
+          else
+            echo '{}' > "$mirror_file"
+          fi
+
+          if [[ -n "$ROUTE_LABEL" ]] && ! jq -e --arg route "$ROUTE_LABEL" \
+            'any(.labels[]; .name == $route)' "$source_file" >/dev/null; then
+            # Close a mirror that lost its label. The new first line keeps this close from the public issue.
+            if jq -e --arg marker "$marker" '.state == "open" and (.body // "" | startswith($marker))' \
+              "$mirror_file" >/dev/null; then
+              jq --arg marker "$marker" --arg paused "$paused_marker" \
+                '{state: "closed", state_reason: "not_planned", body: ($paused + .body[($marker | length):])}' \
+                "$mirror_file" > "$update_file"
+              gh api \
+                --method PATCH \
+                "repos/$TARGET_REPOSITORY/issues/$destination_number" \
+                --input "$update_file" \
+                >/dev/null
+              echo "Closed $TARGET_REPOSITORY#$destination_number, because the '$ROUTE_LABEL' label is gone."
             fi
+            echo "Waiting for the '$ROUTE_LABEL' routing label."
+            exit 0
           fi
 
           if [[ -z "$destination_number" && "$source_state" == "closed" ]]; then
@@ -106,14 +128,7 @@ jobs:
             exit 0
           fi
 
-          if [[ -z "$destination_number" ]]; then
-            echo '{}' > "$mirror_file"
-          else
-            gh api \
-              --method GET \
-              "repos/$TARGET_REPOSITORY/issues/$destination_number" \
-              > "$mirror_file"
-
+          if [[ -n "$destination_number" ]]; then
             if ! jq -e --arg divider "$notes_marker" '.body // "" | contains($divider)' \
               "$mirror_file" >/dev/null; then
               echo "The internal notes divider is missing from $TARGET_REPOSITORY#$destination_number." >&2
@@ -126,6 +141,7 @@ jobs:
             --slurpfile source "$source_file" \
             --slurpfile mirror "$mirror_file" \
             --arg marker "$marker" \
+            --arg paused "$paused_marker" \
             --arg reference "$SOURCE_REPOSITORY#$SOURCE_ISSUE_NUMBER" \
             --arg divider "$notes_marker" '
               $source[0] as $source
@@ -143,6 +159,8 @@ jobs:
               | {title: $source.title, body: ($top + $text + $bottom)}
               # Send only what changed, so that a label event cannot overwrite new notes.
               | with_entries(select(.value != $mirror[.key]))
+              # The label is back. One request changes the marker and opens the mirror.
+              | if ($mirror.body // "" | startswith($paused)) and $source.state == "open" then .state = "open" else . end
             ' > "$update_file"
 
           if [[ -z "$destination_number" ]]; then

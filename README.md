@@ -78,7 +78,7 @@ Keep the hidden `<!-- issue-sync-internal-notes -->` divider above that heading.
 | `whats-the-hundo-issues` | `whats-the-hundo` | `iOS` |
 | `whats-the-hundo-issues` | `whats-the-hundo-android` | `Android` |
 
-For What's The Hundo, the workflow waits for a routing label before it creates a private mirror. If both routing labels are present, it creates and maintains both mirrors.
+For What's The Hundo, the workflow waits for a routing label before it creates a private mirror. If both routing labels are present, it creates and maintains both mirrors. If a label is removed, the workflow closes that mirror as "not planned" and stops its sync, but the public issue stays open. If the label comes back, the mirror opens again.
 
 ### Authentication
 
