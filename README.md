@@ -44,6 +44,10 @@ The reusable workflow accepts these inputs:
 
 The `discord_webhook_url` secret is optional. If it is empty, the workflow skips the Discord notification. If `assignees` is empty, the workflow skips assignment.
 
+### Tests
+
+PR Gate runs `python3 tests/workflows_test.py`. The tests run the shell steps of each workflow with a fake `gh` and a fake `curl`.
+
 ### Permissions and security
 
 The workflow requests only `contents: read` and `issues: write`. Discord receives issue content, so do not enable this notification in repositories where issue text can contain confidential data. Store the webhook only as an Actions secret; do not store it in a variable or in a workflow file.
@@ -56,6 +60,10 @@ The issue synchronization workflows keep public reports linked to private develo
 2. `sync-private-issue-state-to-public.yml` sends only close and reopen state back to the public issue. It uses no runner when the private issue has no sync marker.
 
 Each job reads the current source issue before it writes. A rerun of an old event writes the latest data, not the data from that event.
+
+If the two sides have different states, the later close or reopen wins. A public issue with two private mirrors closes when both mirrors are closed. If a private issue is a copy of a mirror, the public data goes only to the oldest one, and the public issue stays open while the copy is open.
+
+GitHub accepts 65,536 characters in an issue. If the public text and the internal notes do not fit together, the sync cuts the public text and keeps the notes.
 
 Private comments, internal notes, labels, assignees, and title or body edits do not go to the public repository. Developers can add information below the `Internal notes` heading in a mirrored issue. A later public edit preserves that information.
 
@@ -87,6 +95,8 @@ Create an organization Actions secret named `ISSUE_SYNC_TOKEN`. Use a fine-grain
 Grant all seven repositories access to the organization secret. The normal `GITHUB_TOKEN` cannot write to a different repository.
 
 ### Callers
+
+The public sync workflow accepts an optional `discord_webhook_url` secret. It sends a message to that webhook when a sync job fails. Without it, GitHub tells only the person who made the event, who is usually the reporter.
 
 Use these examples to add the synchronization events to each repository:
 

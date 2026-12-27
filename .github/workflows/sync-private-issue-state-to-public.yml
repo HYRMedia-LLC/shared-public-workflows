@@ -73,6 +73,50 @@ jobs:
             exit 1
           fi
 
+          # Print the time of the last close or reopen event. Print nothing if there is none.
+          last_state_change() {
+            gh api --paginate --method GET "repos/$1/issues/$2/events" -f per_page=100 \
+              | jq -rs 'add | map(select(.event == "closed" or .event == "reopened").created_at) | max // ""'
+          }
+
+          public_state="$(gh api --method GET "repos/$source_repository/issues/$source_number" --jq '.state')"
+          if [[ "$public_state" == "$private_state" ]]; then
+            echo "The public issue is already $public_state."
+            exit 0
+          fi
+
+          # The later close or reopen wins. Without this check, two quick changes answer each other without end.
+          private_changed="$(GH_TOKEN="$PRIVATE_TOKEN" last_state_change "$PRIVATE_REPOSITORY" "$PRIVATE_ISSUE_NUMBER")"
+          public_changed="$(last_state_change "$source_repository" "$source_number")"
+          if [[ ! "$private_changed" > "$public_changed" ]]; then
+            echo "The public issue changed later. Its own sync job updates this issue."
+            exit 0
+          fi
+
+          if [[ "$private_state" == "closed" ]]; then
+            # Each mirror links to the public issue, so the public timeline lists all of them.
+            open_mirror="$(
+              gh api \
+                --paginate \
+                --method GET \
+                "repos/$source_repository/issues/$source_number/timeline" \
+                -f per_page=100 \
+              | jq -rs --arg marker "<!-- issue-sync-source: $source_repository#$source_number -->" '
+                  add
+                  | map(
+                      select(.event == "cross-referenced").source.issue
+                      | select(.state == "open" and ((.body // "") | startswith($marker)))
+                      | .html_url
+                    )
+                  | first // empty
+                '
+            )"
+            if [[ -n "$open_mirror" ]]; then
+              echo "The public issue stays open, because $open_mirror is open."
+              exit 0
+            fi
+          fi
+
           gh api \
             --method PATCH \
             "repos/$source_repository/issues/$source_number" \

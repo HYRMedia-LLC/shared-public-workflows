@@ -16,6 +16,9 @@ on:
       issue_sync_token:
         description: Token with Issues read and write access to the source and destination repositories.
         required: true
+      discord_webhook_url:
+        description: Discord webhook URL that receives a message when a sync job fails.
+        required: false
 
 permissions:
   contents: read
@@ -43,20 +46,28 @@ jobs:
         run: |
           set -euo pipefail
 
+          # Issue text goes through files. One command argument can hold only 128 KiB.
+          source_file="$RUNNER_TEMP/source.json"
+          mirror_file="$RUNNER_TEMP/mirror.json"
+          update_file="$RUNNER_TEMP/update.json"
+
+          # Print the time of the last close or reopen event. Print nothing if there is none.
+          last_state_change() {
+            gh api --paginate --method GET "repos/$1/issues/$2/events" -f per_page=100 \
+              | jq -rs 'add | map(select(.event == "closed" or .event == "reopened").created_at) | max // ""'
+          }
+
           # A rerun or a delayed run carries an old event payload.
-          source_issue="$(
-            GH_TOKEN="$SOURCE_TOKEN" gh api \
-              --method GET \
-              "repos/$SOURCE_REPOSITORY/issues/$SOURCE_ISSUE_NUMBER"
-          )"
-          source_title="$(jq -r '.title' <<< "$source_issue")"
-          source_body="$(jq -r '.body // ""' <<< "$source_issue")"
-          source_url="$(jq -r '.html_url' <<< "$source_issue")"
-          source_state="$(jq -r '.state' <<< "$source_issue")"
+          GH_TOKEN="$SOURCE_TOKEN" gh api \
+            --method GET \
+            "repos/$SOURCE_REPOSITORY/issues/$SOURCE_ISSUE_NUMBER" \
+            > "$source_file"
+          source_state="$(jq -r '.state' "$source_file")"
 
           marker="<!-- issue-sync-source: $SOURCE_REPOSITORY#$SOURCE_ISSUE_NUMBER -->"
           notes_marker='<!-- issue-sync-internal-notes -->'
 
+          # The oldest match is the mirror. A newer one is a copy that a person made.
           destination_number="$(
             gh api \
               --paginate \
@@ -70,15 +81,15 @@ jobs:
                     select(
                       (.pull_request | not)
                       and ((.body // "") | startswith($marker))
-                    )
+                    ).number
                   )
-                | .[0].number // empty
+                | min // empty
               '
           )"
 
           if [[ -z "$destination_number" && -n "$ROUTE_LABEL" ]]; then
             if ! jq -e --arg route "$ROUTE_LABEL" 'any(.labels[]; .name == $route)' \
-              <<< "$source_issue" >/dev/null; then
+              "$source_file" >/dev/null; then
               echo "Waiting for the '$ROUTE_LABEL' routing label."
               exit 0
             fi
@@ -89,48 +100,61 @@ jobs:
             exit 0
           fi
 
-          sanitized_source_body="${source_body//$notes_marker/}"
-          internal_notes=$'\n\n## Internal notes\n'
+          write_state=false
+          if [[ -z "$destination_number" ]]; then
+            echo '{}' > "$mirror_file"
+          else
+            gh api \
+              --method GET \
+              "repos/$TARGET_REPOSITORY/issues/$destination_number" \
+              > "$mirror_file"
 
-          if [[ -n "$destination_number" ]]; then
-            existing_body="$(
-              gh api \
-                --method GET \
-                "repos/$TARGET_REPOSITORY/issues/$destination_number" \
-                --jq '.body // ""'
-            )"
-
-            if [[ "$existing_body" != *"$notes_marker"* ]]; then
+            if ! jq -e --arg divider "$notes_marker" '.body // "" | contains($divider)' \
+              "$mirror_file" >/dev/null; then
               echo "The internal notes divider is missing from $TARGET_REPOSITORY#$destination_number." >&2
               echo "Add this line above the internal notes, then rerun the job: $notes_marker" >&2
               exit 1
             fi
 
-            internal_notes="${existing_body#*"$notes_marker"}"
+            # The later close or reopen wins. A mirror that a developer closed stays closed.
+            if [[ "$source_state" != "$(jq -r '.state' "$mirror_file")" ]]; then
+              source_changed="$(GH_TOKEN="$SOURCE_TOKEN" last_state_change "$SOURCE_REPOSITORY" "$SOURCE_ISSUE_NUMBER")"
+              mirror_changed="$(last_state_change "$TARGET_REPOSITORY" "$destination_number")"
+              if [[ ! "$source_changed" < "$mirror_changed" ]]; then
+                write_state=true
+              fi
+            fi
           fi
 
-          destination_body="$(
-            jq -rn \
-              --arg marker "$marker" \
-              --arg source_url "$source_url" \
-              --arg source_repository "$SOURCE_REPOSITORY" \
-              --arg source_number "$SOURCE_ISSUE_NUMBER" \
-              --arg source_body "$sanitized_source_body" \
-              --arg notes_marker "$notes_marker" \
-              --arg internal_notes "$internal_notes" \
-              '$marker + "\n\n" +
-               "> Synced from [" + $source_repository + "#" + $source_number + "](" + $source_url + ")." +
-               "\n\n---\n\n" + $source_body + "\n\n---\n\n" +
-               $notes_marker + $internal_notes'
-          )"
+          jq -n \
+            --slurpfile source "$source_file" \
+            --slurpfile mirror "$mirror_file" \
+            --arg marker "$marker" \
+            --arg reference "$SOURCE_REPOSITORY#$SOURCE_ISSUE_NUMBER" \
+            --arg divider "$notes_marker" \
+            --argjson write_state "$write_state" '
+              $source[0] as $source
+              | $mirror[0] as $mirror
+              | (if $mirror.body then $mirror.body | split($divider)[1:] | join($divider)
+                 else "\n\n## Internal notes\n" end) as $notes
+              | ($source.body // "" | split($divider) | join("[issue sync divider]")) as $text
+              | ($marker + "\n\n> Synced from [" + $reference + "](" + $source.html_url + ").\n\n---\n\n") as $top
+              | ("\n\n---\n\n" + $divider + $notes) as $bottom
+              | "\n\n_The rest of the text is in the public issue._" as $cut
+              # GitHub refuses a body with more than 65536 characters.
+              | (65536 - ($top + $bottom | length)) as $room
+              | (if ($text | length) <= $room then $text
+                 else $text[0:([$room - ($cut | length), 0] | max)] + $cut end) as $text
+              | {title: $source.title, body: ($top + $text + $bottom)}
+              | if $write_state then .state = $source.state else . end
+            ' > "$update_file"
 
           if [[ -z "$destination_number" ]]; then
             destination_number="$(
               gh api \
                 --method POST \
                 "repos/$TARGET_REPOSITORY/issues" \
-                --raw-field title="$source_title" \
-                --raw-field body="$destination_body" \
+                --input "$update_file" \
                 --jq '.number'
             )"
             echo "Created $TARGET_REPOSITORY#$destination_number."
@@ -138,9 +162,7 @@ jobs:
             gh api \
               --method PATCH \
               "repos/$TARGET_REPOSITORY/issues/$destination_number" \
-              --raw-field title="$source_title" \
-              --raw-field body="$destination_body" \
-              --raw-field state="$source_state" \
+              --input "$update_file" \
               >/dev/null
             echo "Updated $TARGET_REPOSITORY#$destination_number."
           fi
@@ -150,3 +172,29 @@ jobs:
             echo
             echo "Synced to \`$TARGET_REPOSITORY#$destination_number\`."
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # GitHub notifies only the person who made the event. For a public issue, that is the reporter.
+      - name: Report a failure to Discord
+        if: ${{ failure() }}
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.discord_webhook_url }}
+          ISSUE_URL: ${{ github.event.issue.html_url }}
+          TARGET_REPOSITORY: ${{ inputs.target_repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [[ -z "$DISCORD_WEBHOOK_URL" ]]; then
+            echo "No Discord webhook is configured."
+            exit 0
+          fi
+
+          jq -n \
+            --arg content "Issue sync failed: <$ISSUE_URL> did not reach $TARGET_REPOSITORY. Read the log, then rerun the job: <$RUN_URL>" \
+            '{content: $content, allowed_mentions: {parse: []}}' \
+            | curl \
+              --silent \
+              --show-error \
+              --fail-with-body \
+              --retry 3 \
+              --header "Content-Type: application/json" \
+              --data-binary @- \
+              "$DISCORD_WEBHOOK_URL"

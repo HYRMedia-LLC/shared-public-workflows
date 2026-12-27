@@ -17,6 +17,7 @@ jobs:
       route_label: iOS
     secrets:
       issue_sync_token: ${{ secrets.ISSUE_SYNC_TOKEN }}
+      discord_webhook_url: ${{ secrets.DISCORD_ISSUES_WEBHOOK }}
 
   sync-android-issue:
     uses: HYRMedia-LLC/shared-public-workflows/.github/workflows/sync-public-issue-to-private.yml@main
@@ -25,3 +26,4 @@ jobs:
       route_label: Android
     secrets:
       issue_sync_token: ${{ secrets.ISSUE_SYNC_TOKEN }}
+      discord_webhook_url: ${{ secrets.DISCORD_ISSUES_WEBHOOK }}
