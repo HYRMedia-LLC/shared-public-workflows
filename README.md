@@ -96,7 +96,7 @@ Grant all seven repositories access to the organization secret. The normal `GITH
 
 ### Callers
 
-The public sync workflow accepts an optional `discord_webhook_url` secret. It sends a message to that webhook when a sync job fails. Without it, GitHub tells only the person who made the event, who is usually the reporter.
+The public sync workflow accepts an optional `discord_webhook_url` secret. It sends a message to that webhook when a sync job fails. Without it, GitHub tells only the person who made the event, who is usually the reporter. A caller can send this secret only while the shared workflow declares it. Before you roll back the shared workflow, remove the secret from the callers.
 
 Use these examples to add the synchronization events to each repository:
 

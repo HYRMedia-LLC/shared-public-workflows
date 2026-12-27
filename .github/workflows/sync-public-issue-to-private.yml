@@ -51,10 +51,16 @@ jobs:
           mirror_file="$RUNNER_TEMP/mirror.json"
           update_file="$RUNNER_TEMP/update.json"
 
-          # Print the time of the last close or reopen event. Print nothing if there is none.
+          # Print the state and the time of the last close or reopen, for example "closed 2026-01-31T10:00:00Z".
+          # Both come from one event, so they always match.
           last_state_change() {
             gh api --paginate --method GET "repos/$1/issues/$2/events" -f per_page=100 \
-              | jq -rs 'add | map(select(.event == "closed" or .event == "reopened").created_at) | max // ""'
+              | jq -rs '
+                  add
+                  | map(select(.event == "closed" or .event == "reopened"))
+                  | last
+                  | (if .event == "closed" then "closed" else "open" end) + " " + (.created_at // "")
+                '
           }
 
           # A rerun or a delayed run carries an old event payload.
@@ -100,7 +106,6 @@ jobs:
             exit 0
           fi
 
-          write_state=false
           if [[ -z "$destination_number" ]]; then
             echo '{}' > "$mirror_file"
           else
@@ -115,15 +120,6 @@ jobs:
               echo "Add this line above the internal notes, then rerun the job: $notes_marker" >&2
               exit 1
             fi
-
-            # The later close or reopen wins. A mirror that a developer closed stays closed.
-            if [[ "$source_state" != "$(jq -r '.state' "$mirror_file")" ]]; then
-              source_changed="$(GH_TOKEN="$SOURCE_TOKEN" last_state_change "$SOURCE_REPOSITORY" "$SOURCE_ISSUE_NUMBER")"
-              mirror_changed="$(last_state_change "$TARGET_REPOSITORY" "$destination_number")"
-              if [[ ! "$source_changed" < "$mirror_changed" ]]; then
-                write_state=true
-              fi
-            fi
           fi
 
           jq -n \
@@ -131,11 +127,10 @@ jobs:
             --slurpfile mirror "$mirror_file" \
             --arg marker "$marker" \
             --arg reference "$SOURCE_REPOSITORY#$SOURCE_ISSUE_NUMBER" \
-            --arg divider "$notes_marker" \
-            --argjson write_state "$write_state" '
+            --arg divider "$notes_marker" '
               $source[0] as $source
               | $mirror[0] as $mirror
-              | (if $mirror.body then $mirror.body | split($divider)[1:] | join($divider)
+              | (if $mirror.body then $mirror.body | split($divider)[1:] | join("[issue sync divider]")
                  else "\n\n## Internal notes\n" end) as $notes
               | ($source.body // "" | split($divider) | join("[issue sync divider]")) as $text
               | ($marker + "\n\n> Synced from [" + $reference + "](" + $source.html_url + ").\n\n---\n\n") as $top
@@ -144,9 +139,8 @@ jobs:
               # GitHub refuses a body with more than 65536 characters.
               | (65536 - ($top + $bottom | length)) as $room
               | (if ($text | length) <= $room then $text
-                 else $text[0:([$room - ($cut | length), 0] | max)] + $cut end) as $text
+                 else ($text[0:([$room - ($cut | length), 0] | max)] + $cut)[0:([$room, 0] | max)] end) as $text
               | {title: $source.title, body: ($top + $text + $bottom)}
-              | if $write_state then .state = $source.state else . end
             ' > "$update_file"
 
           if [[ -z "$destination_number" ]]; then
@@ -164,6 +158,26 @@ jobs:
               "repos/$TARGET_REPOSITORY/issues/$destination_number" \
               --input "$update_file" \
               >/dev/null
+
+            # The later close or reopen wins. A mirror that a developer closed stays closed.
+            source_change="$(GH_TOKEN="$SOURCE_TOKEN" last_state_change "$SOURCE_REPOSITORY" "$SOURCE_ISSUE_NUMBER")"
+            mirror_change="$(last_state_change "$TARGET_REPOSITORY" "$destination_number")"
+            if [[ "${source_change% *}" != "${mirror_change% *}" && ! "${source_change#* }" < "${mirror_change#* }" ]]; then
+              while true; do
+                gh api \
+                  --method PATCH \
+                  "repos/$TARGET_REPOSITORY/issues/$destination_number" \
+                  --raw-field state="${source_change% *}" \
+                  >/dev/null
+
+                # A public change during this write looks older than the write, so no later job would copy it.
+                latest_change="$(GH_TOKEN="$SOURCE_TOKEN" last_state_change "$SOURCE_REPOSITORY" "$SOURCE_ISSUE_NUMBER")"
+                if [[ "$latest_change" == "$source_change" ]]; then
+                  break
+                fi
+                source_change="$latest_change"
+              done
+            fi
             echo "Updated $TARGET_REPOSITORY#$destination_number."
           fi
 

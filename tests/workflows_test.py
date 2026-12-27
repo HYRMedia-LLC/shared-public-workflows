@@ -49,6 +49,7 @@ class GitHub(unittest.TestCase):
         self.path = os.path.join(self.dir.name, "state.json")
         self.save({"clock": 0, "queue": [], "hooks": [], "calls": [], "writes": [], "discord": [],
                    "assignable": ["octocat"], "writable": [PUBLIC, IOS, ANDROID],
+                   "private": [IOS, ANDROID],
                    "repos": {PUBLIC: {}, IOS: {}, ANDROID: {}}})
 
     def tearDown(self):
@@ -96,7 +97,7 @@ class GitHub(unittest.TestCase):
         issue, repo = event["issue"], event["repo"]
         values = {
             "github.token": f"job-token:{repo}", "github.repository": repo, "github.server_url": "https://github.com",
-            "github.run_id": "1", "github.event.action": event["action"],
+            "github.repository_owner": repo.split("/")[0], "github.run_id": "1", "github.event.action": event["action"],
             "github.event.issue.number": str(issue["number"]), "github.event.issue.title": issue["title"],
             "github.event.issue.body": issue["body"] or "", "github.event.issue.state": issue["state"],
             "github.event.issue.html_url": f"https://github.com/{repo}/issues/{issue['number']}",
@@ -248,6 +249,52 @@ class Sync(GitHub):
         code, _ = self.run_workflow(TO_PRIVATE, event, {"target_repository": IOS}, {"issue_sync_token": "expired"})
         self.assertNotEqual(code, 0)
         self.assertEqual(len(self.load()["discord"]), 1)
+
+    def test_reporter_reopen_during_the_close_of_the_mirror_wins(self):
+        self.mirrored("iOS")
+        self.hook(r"GET .*/whats-the-hundo/issues/1/events", {"repo": PUBLIC, "number": "1", "state": "open"})
+        self.change(PUBLIC, action="closed")
+        self.drain()
+        self.assertStates(public="open", ios="open")
+
+    def test_developer_reopen_during_the_close_of_the_public_issue_wins(self):
+        self.mirrored("iOS")
+        self.hook(r"PATCH .*/whats-the-hundo-issues/issues/1", {"repo": IOS, "number": "1", "state": "open"})
+        self.change(IOS, action="closed")
+        self.drain()
+        self.assertStates(public="open", ios="open")
+
+    def test_only_private_issues_of_the_owner_keep_the_public_issue_open(self):
+        self.mirrored("iOS")
+        body = self.issue(IOS)["body"]
+        state = self.load()
+        state["repos"]["stranger/fork"] = {}
+        state["private"].append("stranger/fork")
+        self.save(state)
+        self.change("stranger/fork", action="opened", emit=False, body=body)
+        self.change(PUBLIC, number=2, action="opened", emit=False, body=body)
+        self.change(ANDROID, number=9, action="opened", emit=False, body=body, pull_request={})
+        self.change(ANDROID, number=9, emit=False, pull_request={"url": "x"})
+        self.change(IOS, action="closed")
+        self.drain()
+        self.assertStates(public="closed", ios="closed")
+
+    def test_an_old_mirror_with_two_dividers_gets_one(self):
+        self.mirrored("iOS")
+        self.change(IOS, emit=False, body=self.issue(IOS)["body"] + "one" + DIVIDER + "two")
+        self.change(PUBLIC, body="edited")
+        self.drain()
+        body = self.issue(IOS)["body"]
+        self.assertEqual(body.count(DIVIDER), 1)
+        self.assertTrue(body.index(DIVIDER) < body.index("one") < body.index("two"))
+
+    def test_notes_that_leave_almost_no_room(self):
+        self.mirrored("iOS")
+        body = self.issue(IOS)["body"]
+        self.change(IOS, emit=False, body=body + "n" * (65536 - len(body) + 1 - 20))
+        self.change(PUBLIC, body="y" * 500)
+        self.assertEqual([code for code, _ in self.drain()][0], 0)
+        self.assertEqual(len(self.issue(IOS)["body"]), 65536)
 
     def test_longest_ascii_body_is_mirrored(self):
         self.change(PUBLIC, action="opened", labels=["iOS"], body="x" * 65536)

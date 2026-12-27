@@ -92,7 +92,7 @@ if len(fields.get("body") or "") > LIMIT:
 def public(repo, issue):
     result = {k: v for k, v in issue.items() if k != "events"}
     result["html_url"] = f"https://github.com/{repo}/issues/{issue['number']}"
-    result["repository"] = {"full_name": repo}
+    result["repository"] = {"full_name": repo, "private": repo in state["private"], "owner": {"login": repo.split("/")[0]}}
     return result
 
 
@@ -107,7 +107,7 @@ elif sub == "timeline":
     out = issues[number]["events"] + [
         {"event": "cross-referenced", "created_at": issue["created_at"],
          "source": {"type": "issue", "issue": public(other, issue)}}
-        for other, all_issues in state["repos"].items() if other != repo
+        for other, all_issues in state["repos"].items()
         for issue in all_issues.values() if link in (issue["body"] or "")]
 elif method == "GET" and number:
     out = public(repo, issues[number])
