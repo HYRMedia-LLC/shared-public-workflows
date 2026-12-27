@@ -55,7 +55,11 @@ The issue synchronization workflows keep public reports linked to private develo
 1. `sync-public-issue-to-private.yml` creates a private mirror and syncs the public title, body, edits, close, and reopen state.
 2. `sync-private-issue-state-to-public.yml` sends only close and reopen state back to the public issue. It uses no runner when the private issue has no sync marker.
 
+Each job reads the current source issue before it writes. A rerun of an old event writes the latest data, not the data from that event.
+
 Private comments, internal notes, labels, assignees, and title or body edits do not go to the public repository. Developers can add information below the `Internal notes` heading in a mirrored issue. A later public edit preserves that information.
+
+Keep the hidden `<!-- issue-sync-internal-notes -->` divider above that heading. If it is missing, the sync job fails and does not change the private issue. Put the divider back above the notes, then rerun the job.
 
 ### Repository map
 

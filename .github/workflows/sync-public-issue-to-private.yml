@@ -35,17 +35,24 @@ jobs:
       - name: Create or update private mirror
         env:
           GH_TOKEN: ${{ secrets.issue_sync_token }}
+          SOURCE_TOKEN: ${{ github.token }}
           TARGET_REPOSITORY: ${{ inputs.target_repository }}
           ROUTE_LABEL: ${{ inputs.route_label }}
           SOURCE_REPOSITORY: ${{ github.repository }}
           SOURCE_ISSUE_NUMBER: ${{ github.event.issue.number }}
-          SOURCE_ISSUE_TITLE: ${{ github.event.issue.title }}
-          SOURCE_ISSUE_BODY: ${{ github.event.issue.body }}
-          SOURCE_ISSUE_URL: ${{ github.event.issue.html_url }}
-          SOURCE_ISSUE_STATE: ${{ github.event.issue.state }}
-          SOURCE_ISSUE_LABELS: ${{ toJSON(github.event.issue.labels.*.name) }}
         run: |
           set -euo pipefail
+
+          # A rerun or a delayed run carries an old event payload.
+          source_issue="$(
+            GH_TOKEN="$SOURCE_TOKEN" gh api \
+              --method GET \
+              "repos/$SOURCE_REPOSITORY/issues/$SOURCE_ISSUE_NUMBER"
+          )"
+          source_title="$(jq -r '.title' <<< "$source_issue")"
+          source_body="$(jq -r '.body // ""' <<< "$source_issue")"
+          source_url="$(jq -r '.html_url' <<< "$source_issue")"
+          source_state="$(jq -r '.state' <<< "$source_issue")"
 
           marker="<!-- issue-sync-source: $SOURCE_REPOSITORY#$SOURCE_ISSUE_NUMBER -->"
           notes_marker='<!-- issue-sync-internal-notes -->'
@@ -70,19 +77,19 @@ jobs:
           )"
 
           if [[ -z "$destination_number" && -n "$ROUTE_LABEL" ]]; then
-            if ! jq -e --arg route "$ROUTE_LABEL" 'index($route) != null' \
-              <<< "$SOURCE_ISSUE_LABELS" >/dev/null; then
+            if ! jq -e --arg route "$ROUTE_LABEL" 'any(.labels[]; .name == $route)' \
+              <<< "$source_issue" >/dev/null; then
               echo "Waiting for the '$ROUTE_LABEL' routing label."
               exit 0
             fi
           fi
 
-          if [[ -z "$destination_number" && "$SOURCE_ISSUE_STATE" == "closed" ]]; then
+          if [[ -z "$destination_number" && "$source_state" == "closed" ]]; then
             echo "The public issue closed before a private mirror was created."
             exit 0
           fi
 
-          sanitized_source_body="${SOURCE_ISSUE_BODY//$notes_marker/}"
+          sanitized_source_body="${source_body//$notes_marker/}"
           internal_notes=$'\n\n## Internal notes\n'
 
           if [[ -n "$destination_number" ]]; then
@@ -93,15 +100,19 @@ jobs:
                 --jq '.body // ""'
             )"
 
-            if [[ "$existing_body" == *"$notes_marker"* ]]; then
-              internal_notes="${existing_body#*"$notes_marker"}"
+            if [[ "$existing_body" != *"$notes_marker"* ]]; then
+              echo "The internal notes divider is missing from $TARGET_REPOSITORY#$destination_number." >&2
+              echo "Add this line above the internal notes, then rerun the job: $notes_marker" >&2
+              exit 1
             fi
+
+            internal_notes="${existing_body#*"$notes_marker"}"
           fi
 
           destination_body="$(
             jq -rn \
               --arg marker "$marker" \
-              --arg source_url "$SOURCE_ISSUE_URL" \
+              --arg source_url "$source_url" \
               --arg source_repository "$SOURCE_REPOSITORY" \
               --arg source_number "$SOURCE_ISSUE_NUMBER" \
               --arg source_body "$sanitized_source_body" \
@@ -118,7 +129,7 @@ jobs:
               gh api \
                 --method POST \
                 "repos/$TARGET_REPOSITORY/issues" \
-                --raw-field title="$SOURCE_ISSUE_TITLE" \
+                --raw-field title="$source_title" \
                 --raw-field body="$destination_body" \
                 --jq '.number'
             )"
@@ -127,9 +138,9 @@ jobs:
             gh api \
               --method PATCH \
               "repos/$TARGET_REPOSITORY/issues/$destination_number" \
-              --raw-field title="$SOURCE_ISSUE_TITLE" \
+              --raw-field title="$source_title" \
               --raw-field body="$destination_body" \
-              --raw-field state="$SOURCE_ISSUE_STATE" \
+              --raw-field state="$source_state" \
               >/dev/null
             echo "Updated $TARGET_REPOSITORY#$destination_number."
           fi

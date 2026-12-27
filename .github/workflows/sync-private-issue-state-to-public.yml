@@ -35,20 +35,29 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.issue_sync_token }}
           EXPECTED_PUBLIC_REPOSITORY: ${{ inputs.public_repository }}
-          PRIVATE_ISSUE_BODY: ${{ github.event.issue.body }}
-          PRIVATE_ISSUE_STATE: ${{ github.event.issue.state }}
+          PRIVATE_TOKEN: ${{ github.token }}
+          PRIVATE_REPOSITORY: ${{ github.repository }}
+          PRIVATE_ISSUE_NUMBER: ${{ github.event.issue.number }}
         run: |
           set -euo pipefail
 
+          # A rerun or a delayed run carries an old event payload.
+          private_issue="$(
+            GH_TOKEN="$PRIVATE_TOKEN" gh api \
+              --method GET \
+              "repos/$PRIVATE_REPOSITORY/issues/$PRIVATE_ISSUE_NUMBER"
+          )"
+          private_state="$(jq -r '.state' <<< "$private_issue")"
+
           source_reference="$(
-            jq -rn --arg body "$PRIVATE_ISSUE_BODY" '
+            jq -r '
               try (
-                $body
+                .body // ""
                 | capture(
                     "^<!-- issue-sync-source: (?<repository>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#(?<number>[0-9]+) -->"
                   )
               ) catch empty
-            '
+            ' <<< "$private_issue"
           )"
 
           if [[ -z "$source_reference" ]]; then
@@ -67,11 +76,11 @@ jobs:
           gh api \
             --method PATCH \
             "repos/$source_repository/issues/$source_number" \
-            --raw-field state="$PRIVATE_ISSUE_STATE" \
+            --raw-field state="$private_state" \
             >/dev/null
 
           {
             echo "### Public issue sync"
             echo
-            echo "Set \`$source_repository#$source_number\` to \`$PRIVATE_ISSUE_STATE\`."
+            echo "Set \`$source_repository#$source_number\` to \`$private_state\`."
           } >> "$GITHUB_STEP_SUMMARY"
