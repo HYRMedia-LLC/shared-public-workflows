@@ -1,0 +1,55 @@
+name: Check issue sync token
+
+on:
+  schedule:
+    - cron: "17 13 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/check-issue-sync-token.yml
+
+permissions: {}
+
+jobs:
+  check-token:
+    name: Check issue sync token
+    # A pull request from a fork gets no secrets.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Read each repository and the expiry date
+        env:
+          GH_TOKEN: ${{ secrets.ISSUE_SYNC_TOKEN }}
+          REPOSITORIES: >-
+            team-tracker-issues team-tracker
+            arspogo-web-issues arspogo-web
+            whats-the-hundo-issues whats-the-hundo whats-the-hundo-android
+        run: |
+          failed=0
+          for repository in $REPOSITORIES; do
+            if gh api --silent "repos/$GITHUB_REPOSITORY_OWNER/$repository/issues?per_page=1"; then
+              echo "$repository: ok"
+            else
+              echo "::error::ISSUE_SYNC_TOKEN cannot read the issues of $repository."
+              failed=1
+            fi
+          done
+
+          # A token without an expiry date has no such header.
+          expires="$(
+            gh api --include rate_limit \
+              | tr -d '\r' \
+              | sed -n 's/^github-authentication-token-expiration: //Ip'
+          )"
+          if [[ -z "$expires" ]]; then
+            echo "GitHub gives no expiry date for this token."
+          else
+            days=$(( ($(date -d "$expires" +%s) - $(date +%s)) / 86400 ))
+            echo "The token expires in $days days."
+            if (( days < 14 )); then
+              echo "::error::ISSUE_SYNC_TOKEN expires in $days days. Replace it."
+              failed=1
+            fi
+          fi
+          exit "$failed"

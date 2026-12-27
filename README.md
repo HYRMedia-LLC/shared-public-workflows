@@ -82,6 +82,8 @@ Create an organization Actions secret named `ISSUE_SYNC_TOKEN`. Use a fine-grain
 
 Grant all seven repositories access to the organization secret. The normal `GITHUB_TOKEN` cannot write to a different repository.
 
+The [`check-issue-sync-token.yml`](.github/workflows/check-issue-sync-token.yml) workflow runs each Monday. It fails when the token cannot read one of these repositories, or when the token expires in less than 14 days. It does not test the write permission.
+
 ### Callers
 
 Use these examples to add the synchronization events to each repository:
